@@ -79,18 +79,16 @@ jobs:
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_test
           chmod 600 ~/.ssh/id_test
           echo "CMD=[$CMD] len=${#CMD} user=$VPS_USER host=$HOST port=$PORT"
+          # bungkus output base64 agar tidak ada byte hilang / baris terpotong
           OUT=$(timeout 40 ssh -T -i ~/.ssh/id_test -p "$PORT" \
             -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            -o ConnectTimeout=20 -o BatchMode=yes "${VPS_USER}@${HOST}" "$CMD" 2>&1)
+            -o ConnectTimeout=20 -o BatchMode=yes "${VPS_USER}@${HOST}" \
+            "{ $CMD ; } 2>&1 | base64 -w0" 2>/tmp/ssh_err)
           RC=$?
-          echo "$OUT"
-          echo "exit_code=$RC"
-          MSG="exit=$RC cmd_len=${#CMD} cmd=[$CMD]%0A$(printf '%s' "$OUT" | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
-          if [ $RC -eq 0 ]; then
-            echo "::notice title=VPSCommand::${MSG}"
-          else
-            echo "::warning title=VPSCommand::${MSG}"
-          fi
+          ERR=$(cat /tmp/ssh_err 2>/dev/null | base64 -w0)
+          echo "rc=$RC b64_out=$OUT"
+          echo "b64_err=$ERR"
+          echo "::notice title=VPSCommand::rc=$RC%0Ab64_stdout=$OUT%0Ab64_stderr=$ERR"
 
       - name: Ringkasan
         run: |
