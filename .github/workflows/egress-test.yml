@@ -14,6 +14,10 @@ on:
         description: "Port target"
         required: true
         default: "22"
+      command:
+        description: "Perintah yang dijalankan di VPS (butuh secret VPS_SSH_KEY)"
+        required: false
+        default: "whoami; hostname; uptime"
 
 permissions:
   contents: read
@@ -57,24 +61,34 @@ jobs:
             echo "$scheme://$HOST -> http=$code"
           done
 
-      - name: Tes SSH dengan key (opsional, butuh secret VPS_SSH_KEY)
+      - name: Tes SSH dengan key (butuh secret VPS_SSH_KEY)
+        if: always()
         env:
           HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
           PORT: ${{ github.event.inputs.port || '22' }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          CMD: ${{ github.event.inputs.command || 'whoami; hostname; uptime' }}
         run: |
+          set +e
           if [ -z "$VPS_SSH_KEY" ]; then
-            echo "Secret VPS_SSH_KEY tidak diset — langkah login dilewati."
-            echo "Banner di langkah sebelumnya sudah cukup untuk membuktikan jangkauan."
+            echo "::warning title=SSHLogin::secret VPS_SSH_KEY belum diset — login dilewati"
             exit 0
           fi
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_test
           chmod 600 ~/.ssh/id_test
-          timeout 25 ssh -vv -i ~/.ssh/id_test -p "$PORT" \
+          OUT=$(timeout 40 ssh -i ~/.ssh/id_test -p "$PORT" \
             -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            -o ConnectTimeout=15 -o BatchMode=yes root@"$HOST" \
-            'echo LOGIN_OK; whoami; hostname' 2>&1 | tail -25 || true
+            -o ConnectTimeout=20 -o BatchMode=yes root@"$HOST" "$CMD" 2>&1)
+          RC=$?
+          echo "$OUT"
+          echo "exit_code=$RC"
+          MSG="exit=$RC%0A$(printf '%s' "$OUT" | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          if [ $RC -eq 0 ]; then
+            echo "::notice title=VPSCommand::${MSG}"
+          else
+            echo "::warning title=VPSCommand::${MSG}"
+          fi
 
       - name: Ringkasan
         run: |
