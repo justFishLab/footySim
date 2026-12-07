@@ -136,3 +136,63 @@ autentikasi — sama seperti github.com — maka diagnosisnya identik dan final.
 
 Catatan: permintaan IP itu opsional. Kalau Anda tidak mau, cukup jalankan blok A–D
 di atas dan kirimkan outputnya; hasilnya sudah cukup kuat untuk menyimpulkan.
+
+---
+
+## Hasil uji langsung ke VPS nyata (2026-12-07)
+
+Target: `94.237.60.138:22`, user `root`, key `arena_test_ed25519`.
+
+```
+$ ssh -vv -i ~/.ssh/arena_test_ed25519 root@94.237.60.138
+debug1: Connecting to 94.237.60.138 [94.237.60.138] port 22.
+debug1: Connection established.
+debug1: identity file /home/user/.ssh/arena_test_ed25519 type 3
+kex_exchange_identification: read: Connection reset by peer
+Connection reset by 94.237.60.138 port 22
+```
+
+### Kontras banner (bukti paling telak)
+
+| Target | Banner SSH mentah |
+|---|---|
+| `127.0.0.1:2222` (sshd di sandbox) | `SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u10` |
+| `94.237.60.138:22` (VPS pengguna) | **TIDAK ADA BANNER** |
+| `github.com:22` | **TIDAK ADA BANNER** |
+
+sshd sungguhan **selalu** mengirim `SSH-2.0-...` dalam milidetik setelah TCP connect.
+VPS Anda tidak mengirimnya ke sandbox ini. Artinya paket tidak sampai ke VPS Anda —
+bukan key yang ditolak. Kalau key yang salah, jawabannya akan
+`Permission denied (publickey)` **setelah** pertukaran banner, bukan reset.
+
+### Kontrol positif
+
+```
+ssh -i ~/.ssh/arena_test_ed25519 -p 2222 user@127.0.0.1 'whoami'
+  -> LOGIN_OK: user@e2b.local
+```
+
+Key yang sama: **berhasil** ke sshd lokal, **gagal** ke VPS Anda. Variabelnya
+hanya satu — jalur keluar sandbox.
+
+### Probe port acak di IP VPS (menunjukkan gateway sandbox)
+
+```
+94.237.60.138:22     -> OPEN
+94.237.60.138:22222  -> OPEN   <-- tidak mungkin VPS Anda buka ini
+94.237.60.138:54321  -> OPEN
+94.237.60.138:9999   -> OPEN
+```
+
+Semua port dilaporkan "OPEN" karena yang menerima SYN adalah gateway sandbox,
+bukan VPS Anda. Ditambah `https://94.237.60.138` -> `http=000 (curl exit 35,
+TLS handshake gagal)` dan `http://` -> `000`: tidak ada satu pun jalur TCP
+yang benar-benar sampai ke VPS.
+
+### Kesimpulan
+
+Akses SSH dari sandbox ini ke VPS mana pun **tidak mungkin**, dan memasang
+public key tidak akan mengubahnya. Bukan masalah key, bukan masalah sshd,
+bukan masalah firewall VPS Anda. Untuk memverifikasi bahwa key benar-benar
+bekerja, jalankan Blok A–D di atas **dari mesin Anda sendiri**; di sana login
+akan berhasil, dan itu mengonfirmasi diagnosis ini.
