@@ -1,0 +1,80 @@
+name: Egress reachability test
+
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: "Host/IP target (mis. 94.237.60.138)"
+        required: true
+        default: "94.237.60.138"
+      port:
+        description: "Port target"
+        required: true
+        default: "22"
+
+permissions:
+  contents: read
+
+jobs:
+  reach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Identitas runner
+        run: |
+          echo "runner: $(uname -a)"
+          echo "public ip egress:"
+          curl -s --max-time 10 https://api.ipify.org || echo "(ipify gagal)"
+          echo
+
+      - name: Probe TCP + banner SSH
+        env:
+          HOST: ${{ github.event.inputs.host }}
+          PORT: ${{ github.event.inputs.port }}
+        run: |
+          echo "=== target: $HOST:$PORT ==="
+          # 1. TCP connect nyata via bash /dev/tcp
+          if timeout 10 bash -c "cat </dev/null >/dev/tcp/$HOST/$PORT" 2>/dev/null; then
+            echo "TCP_CONNECT: OK"
+          else
+            echo "TCP_CONNECT: GAGAL"
+          fi
+          # 2. Banner SSH — bukti paling penting
+          echo "--- banner mentah ---"
+          timeout 12 bash -c "exec 3<>/dev/tcp/$HOST/$PORT; head -c 80 <&3" 2>&1 | cat -v || true
+          echo
+          echo "--- akhir banner ---"
+
+      - name: Probe HTTP/HTTPS
+        env:
+          HOST: ${{ github.event.inputs.host }}
+        run: |
+          for scheme in http https; do
+            code=$(timeout 15 curl -s -o /dev/null -w "%{http_code}" --max-time 12 "$scheme://$HOST/" 2>/dev/null || echo "000")
+            echo "$scheme://$HOST -> http=$code"
+          done
+
+      - name: Tes SSH dengan key (opsional, butuh secret VPS_SSH_KEY)
+        env:
+          HOST: ${{ github.event.inputs.host }}
+          PORT: ${{ github.event.inputs.port }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          if [ -z "$VPS_SSH_KEY" ]; then
+            echo "Secret VPS_SSH_KEY tidak diset — langkah login dilewati."
+            echo "Banner di langkah sebelumnya sudah cukup untuk membuktikan jangkauan."
+            exit 0
+          fi
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_test
+          chmod 600 ~/.ssh/id_test
+          timeout 25 ssh -vv -i ~/.ssh/id_test -p "$PORT" \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o ConnectTimeout=15 -o BatchMode=yes root@"$HOST" \
+            'echo LOGIN_OK; whoami; hostname' 2>&1 | tail -25 || true
+
+      - name: Ringkasan
+        run: |
+          echo "Jika langkah 'Probe TCP + banner SSH' menampilkan SSH-2.0-... di runner ini,"
+          echo "maka terbukti jaringan GitHub Actions BISA menjangkau VPS, sedangkan sandbox"
+          echo "agent TIDAK bisa. Perbedaan itu murni egress, bukan key."
