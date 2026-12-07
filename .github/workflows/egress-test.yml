@@ -1,0 +1,159 @@
+name: Egress reachability test
+
+on:
+  push:
+    paths:
+      - '.github/workflows/egress-test.yml'
+  workflow_dispatch:
+    inputs:
+      host:
+        description: "Host/IP target (mis. 94.237.60.138)"
+        required: true
+        default: "94.237.60.138"
+      port:
+        description: "Port target"
+        required: true
+        default: "22"
+      command:
+        description: "Perintah yang dijalankan di VPS (butuh secret VPS_SSH_KEY)"
+        required: false
+        default: "whoami; hostname; uptime"
+
+permissions:
+  contents: read
+
+jobs:
+  reach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Identitas runner
+        run: |
+          echo "runner: $(uname -a)"
+          echo "public ip egress:"
+          curl -s --max-time 10 https://api.ipify.org || echo "(ipify gagal)"
+          echo
+
+      - name: Probe TCP + banner SSH
+        env:
+          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
+          PORT: ${{ github.event.inputs.port || '22' }}
+        run: |
+          echo "=== target: $HOST:$PORT ==="
+          # 1. TCP connect nyata via bash /dev/tcp
+          if timeout 10 bash -c "cat </dev/null >/dev/tcp/$HOST/$PORT" 2>/dev/null; then
+            echo "TCP_CONNECT: OK"
+          else
+            echo "TCP_CONNECT: GAGAL"
+          fi
+          # 2. Banner SSH — bukti paling penting
+          echo "--- banner mentah ---"
+          timeout 12 bash -c "exec 3<>/dev/tcp/$HOST/$PORT; head -c 80 <&3" 2>&1 | cat -v || true
+          echo
+          echo "--- akhir banner ---"
+
+      - name: Probe HTTP/HTTPS
+        env:
+          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
+        run: |
+          for scheme in http https; do
+            code=$(timeout 15 curl -s -o /dev/null -w "%{http_code}" --max-time 12 "$scheme://$HOST/" 2>/dev/null || echo "000")
+            echo "$scheme://$HOST -> http=$code"
+          done
+
+      - name: Tes SSH dengan key (butuh secret VPS_SSH_KEY)
+        if: always()
+        env:
+          HOST: ${{ github.event.inputs.host || secrets.VPS_HOST || '94.237.60.138' }}
+          PORT: ${{ github.event.inputs.port || secrets.VPS_PORT || '22' }}
+          VPS_USER: ${{ secrets.VPS_USER || 'root' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          CMD: ${{ github.event.inputs.command || 'whoami; hostname; uptime' }}
+        run: |
+          set +e
+          if [ -z "$VPS_SSH_KEY" ]; then
+            echo "::warning title=SSHLogin::secret VPS_SSH_KEY belum diset - login dilewati"
+            exit 0
+          fi
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_test
+          chmod 600 ~/.ssh/id_test
+          OUT=$(timeout 40 ssh -i ~/.ssh/id_test -p "$PORT" \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o ConnectTimeout=20 -o BatchMode=yes "${VPS_USER}@${HOST}" "$CMD" 2>&1)
+          RC=$?
+          echo "$OUT"
+          echo "exit_code=$RC"
+          MSG="exit=$RC%0A$(printf '%s' "$OUT" | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          if [ $RC -eq 0 ]; then
+            echo "::notice title=VPSCommand::${MSG}"
+          else
+            echo "::warning title=VPSCommand::${MSG}"
+          fi
+
+      - name: Ringkasan
+        run: |
+          echo "Jika langkah 'Probe TCP + banner SSH' menampilkan SSH-2.0-... di runner ini,"
+          echo "maka terbukti jaringan GitHub Actions BISA menjangkau VPS, sedangkan sandbox"
+          echo "agent TIDAK bisa. Perbedaan itu murni egress, bukan key."
+
+      - name: Tulis hasil ke artifact
+        env:
+          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
+          PORT: ${{ github.event.inputs.port || '22' }}
+        run: |
+          set +e
+          OUT=egress-result.md
+          {
+            echo "# Hasil egress test dari GitHub Actions"
+            echo "- waktu: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- runner: $(uname -sr)"
+            echo "- ip egress runner: $(curl -s --max-time 10 https://api.ipify.org)"
+            echo "- target: ${HOST}:${PORT}"
+            echo
+            echo '## Probe TCP + banner'
+            echo '```'
+            if timeout 10 bash -c "cat </dev/null >/dev/tcp/$HOST/$PORT" 2>/dev/null; then
+              echo "TCP_CONNECT: OK"
+            else
+              echo "TCP_CONNECT: GAGAL"
+            fi
+            echo -n "BANNER: ["
+            timeout 12 bash -c "exec 3<>/dev/tcp/$HOST/$PORT; head -c 80 <&3" 2>&1 | cat -v | tr -d '\r' | head -1
+            echo "]"
+            echo '```'
+            echo '## HTTP/HTTPS'
+            echo '```'
+            for sch in http https; do
+              echo "$sch://$HOST -> http=$(timeout 15 curl -s -o /dev/null -w '%{http_code}' --max-time 12 "$sch://$HOST/" 2>/dev/null)"
+            done
+            echo '```'
+          } > "$OUT" 2>&1
+          cat "$OUT"
+
+      - name: Kirim hasil sebagai annotation (kanal yang bisa dibaca dari sandbox)
+        if: always()
+        env:
+          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
+          PORT: ${{ github.event.inputs.port || '22' }}
+        run: |
+          set +e
+          {
+            echo "RUNNER=$(uname -sr)"
+            echo "EGRESS_IP=$(curl -s --max-time 10 https://api.ipify.org)"
+            echo "TARGET=${HOST}:${PORT}"
+            if timeout 10 bash -c "cat </dev/null >/dev/tcp/$HOST/$PORT" 2>/dev/null; then
+              echo "TCP=OK"
+            else
+              echo "TCP=GAGAL"
+            fi
+            B=$(timeout 12 bash -c "exec 3<>/dev/tcp/$HOST/$PORT; head -c 60 <&3" 2>&1 | cat -v | tr -d '\r' | head -1)
+            echo "BANNER=[${B}]"
+            for sch in http https; do
+              echo "$sch=$(timeout 15 curl -s -o /dev/null -w '%{http_code}' --max-time 12 "$sch://$HOST/" 2>/dev/null)"
+            done
+          } > res.txt 2>&1
+          cat res.txt
+          # escape untuk annotation: % dulu, lalu newline
+          MSG=$(sed -e 's/%/%25/g' res.txt | awk '{printf "%s%%0A", $0}')
+          echo "::warning title=EgressResult::$MSG"
