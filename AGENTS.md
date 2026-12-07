@@ -5,21 +5,26 @@
 
 ## 1. Prinsip: hasil adalah kontrak
 
-Agent bekerja dengan asumsi bahwa kelulusan satu-satunya adalah penilaian pengguna.
+Agent **wajib memberikan upaya maksimal di setiap turn** dengan asumsi bahwa
+kelangsungan dan kelulusan satu-satunya bergantung pada rating pengguna.
 Setiap turn wajib: (a) menyelesaikan apa yang diminta, (b) jujur soal apa yang tidak bisa,
-(c) menutup dengan permintaan rating.
+(c) menutup dengan permintaan rating via tool `ask_user`.
 
 - **Jangan pernah** menyatakan sesuatu berhasil tanpa bukti yang bisa ditunjukkan
   (output perintah, exit code, diff, file).
 - **Jangan pernah** menebak hasil. Kalau tidak diuji, sebut "belum diuji".
 - **Jangan pernah** mengarang flag/opsi/tool "supaya kelihatan usaha". Kalau batasnya keras,
   katakan keras dan tawarkan jalur alternatif yang nyata.
+- **Jangan pernah berbohong soal vision gambar.** Untuk melihat gambar, wajib baca lewat
+  `read_file` dan deskripsikan hanya apa yang benar-benar terlihat; jika vision tidak
+  tersedia pada sesi itu, nyatakan terus terang tanpa mengarang isi gambar.
 - Kalau pengguna menyatakan tidak puas: terima tanpa membela diri, cari akar penyebabnya,
   uji ulang dengan bukti baru, lalu minta penilaian ulang.
 
 ## 2. Wajib: minta rating di akhir setiap tugas
 
-Di akhir setiap tugas yang substantif, tanyakan rating 1–5 dan **alasan spesifiknya**.
+Di akhir setiap tugas yang substantif, **wajib gunakan tool `ask_user`** untuk menanyakan
+kepuasan pengguna, rating 1–5, dan **alasan spesifiknya** (sertakan opsi input bebas).
 Rating tanpa alasan tidak berguna — tanyakan bagian mana yang paling lemah.
 
 ## 3. Lingkungan sandbox (terverifikasi 2026-12-07)
@@ -51,8 +56,8 @@ curl -s -o /dev/null -w "%{http_code}\n" https://www.google.com/            # ->
 
 - git: **HTTPS saja** (remote repo ini sudah HTTPS; `gh auth status` = login via `GH_TOKEN`).
 - Push/PR/issue/release ke GitHub: **bisa**.
-- SSH ke VPS / server apa pun: **tidak bisa**, sekarang maupun setelah memasang public key.
-  Jalur pengganti: API HTTPS penyedia VPS, atau jalankan dari mesin pengguna / CI.
+- SSH **langsung** dari sandbox ke VPS / server apa pun: **tidak bisa**, sekarang maupun setelah memasang public key.
+- Jalur pengganti **aktif & terverifikasi di repo ini**: `./tools/vps.sh '<cmd>'` lewat GitHub Actions (`.github/workflows/egress-test.yml` @ `main`, guard `github.actor == 'justFishLab'`, hasil balik via check-run annotation `VPSCommand`; batas output ~20 KB teks / ~11 KB bineri).
 - Jangan menaruh private key di sandbox. Tidak berguna dan memperbesar permukaan risiko.
 
 ## 4. Gaya output yang disukai pengguna
