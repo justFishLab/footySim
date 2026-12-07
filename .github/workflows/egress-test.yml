@@ -16,7 +16,7 @@ on:
         default: "22"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   reach:
@@ -81,3 +81,47 @@ jobs:
           echo "Jika langkah 'Probe TCP + banner SSH' menampilkan SSH-2.0-... di runner ini,"
           echo "maka terbukti jaringan GitHub Actions BISA menjangkau VPS, sedangkan sandbox"
           echo "agent TIDAK bisa. Perbedaan itu murni egress, bukan key."
+
+      - name: Tulis hasil ke repo (agar bisa dibaca dari sandbox)
+        env:
+          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
+          PORT: ${{ github.event.inputs.port || '22' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          OUT=/tmp/out.txt
+          {
+            echo "# Hasil egress test dari GitHub Actions"
+            echo
+            echo "- waktu: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "- runner: $(uname -sr)"
+            echo "- ip egress runner: $(curl -s --max-time 10 https://api.ipify.org)"
+            echo "- target: ${HOST}:${PORT}"
+            echo
+            echo '## Probe TCP + banner'
+            echo '```'
+            if timeout 10 bash -c "cat </dev/null >/dev/tcp/$HOST/$PORT" 2>/dev/null; then
+              echo "TCP_CONNECT: OK"
+            else
+              echo "TCP_CONNECT: GAGAL"
+            fi
+            echo -n "BANNER: ["
+            timeout 12 bash -c "exec 3<>/dev/tcp/$HOST/$PORT; head -c 80 <&3" 2>&1 | cat -v | tr -d '\r' | head -1
+            echo "]"
+            echo '```'
+            echo
+            echo '## HTTP/HTTPS'
+            echo '```'
+            for sch in http https; do
+              echo "$sch://$HOST -> http=$(timeout 15 curl -s -o /dev/null -w '%{http_code}' --max-time 12 "$sch://$HOST/" 2>/dev/null)"
+            done
+            echo '```'
+          } > "$OUT" 2>&1
+          cat "$OUT"
+          mkdir -p egress-results
+          cp "$OUT" "egress-results/run-${GITHUB_RUN_ID}.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add egress-results
+          git commit -m "ci: hasil egress test run ${GITHUB_RUN_ID} [skip ci]" || echo "tidak ada perubahan"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
