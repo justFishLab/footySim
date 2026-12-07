@@ -126,3 +126,129 @@ ringan daripada SSH lewat Actions:
    saat ini tidak bisa dari sandbox.
 
 Opsi 2 sering paling aman: tidak ada kredensial VPS di GitHub sama sekali.
+
+---
+
+## Jalur cepat: setelah `ssh-keygen` jalan
+
+Anda sudah punya `ci_deploy` dan `ci_deploy.pub`. Berikutnya, **berurutan**.
+
+### 1. Pasang public key di VPS (dari mesin Anda)
+
+```bash
+# dari mesin Anda, tempat ci_deploy berada
+ssh-copy-id -i ci_deploy.pub root@94.237.60.138
+```
+
+Kalau `ssh-copy-id` tidak ada (mis. Windows), manual:
+
+```bash
+cat ci_deploy.pub | ssh root@94.237.60.138 '
+  mkdir -p ~/.ssh && chmod 700 ~/.ssh &&
+  cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
+'
+```
+
+Verifikasi dari mesin Anda sebelum menyentuh GitHub:
+
+```bash
+ssh -i ci_deploy -o IdentitiesOnly=yes root@94.237.60.138 'echo OK; whoami'
+# HARUS mencetak: OK / root
+```
+
+**Jangan lanjut kalau langkah ini gagal.** Kalau gagal dari mesin Anda sendiri,
+masalahnya di VPS, bukan di Actions.
+
+### 2. Simpan private key sebagai secret GitHub
+
+Pilih salah satu, jangan dua-duanya.
+
+**A. Dari browser (paling aman, key tidak menyentuh terminal):**
+
+1. Buka `https://github.com/justFishLab/footySim/settings/secrets/actions`
+2. Klik **New repository secret**
+3. Name: `VPS_SSH_KEY`
+4. Secret: tempel **seluruh isi file `ci_deploy`**, termasuk baris
+   `-----BEGIN OPENSSH PRIVATE KEY-----` dan `-----END OPENSSH PRIVATE KEY-----`
+5. **Add secret**
+
+**B. Dari terminal** (kalau `gh` sudah login sebagai Anda):
+
+```bash
+gh secret set VPS_SSH_KEY --repo justFishLab/footySim < ci_deploy
+```
+
+Secret opsional (kalau tidak diset, dipakai `root@94.237.60.138`):
+
+```bash
+gh secret set VPS_HOST --repo justFishLab/footySim --body '94.237.60.138'
+gh secret set VPS_USER --repo justFishLab/footySim --body 'root'
+gh secret set VPS_PORT --repo justFishLab/footySim --body '22'
+```
+
+### 3. Aktifkan workflow di branch default
+
+`workflow_dispatch` (tombol "Run workflow") hanya muncul kalau file workflow
+sudah ada di branch default `main`. Pilih satu:
+
+**Opsi 1 — merge branch ini ke main:**
+
+```bash
+gh pr create --repo justFishLab/footySim \
+  --base main --head arena/51963888-footysim \
+  --title "SSH egress test + kanal GitHub Actions" \
+  --body "Workflow uji jangkauan egress dan kanal perintah ke VPS via Actions."
+gh pr merge --repo justFishLab/footySim --merge
+```
+
+**Opsi 2 — tanpa merge:** push file workflow langsung ke `main`:
+
+```bash
+git checkout main && git pull
+git checkout arena/51963888-footysim -- .github/workflows/egress-test.yml
+git commit -m "ci: tambah workflow egress-test" && git push origin main
+git checkout arena/51963888-footysim
+```
+
+### 4. Jalankan
+
+```bash
+gh workflow run egress-test.yml --repo justFishLab/footySim --ref main \
+  -f command='whoami; hostname; uptime; df -h /'
+```
+
+Atau lewat UI: **Actions → Egress reachability test → Run workflow**.
+
+### 5. Baca hasil (termasuk dari sandbox)
+
+```bash
+RUN=$(gh run list --repo justFishLab/footySim --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run watch $RUN --repo justFishLab/footySim
+JOB=$(gh api repos/justFishLab/footySim/actions/runs/$RUN/jobs --jq '.jobs[0].id')
+gh api repos/justFishLab/footySim/check-runs/$JOB/annotations \
+  --jq '.[].message' | sed 's/%0A/\n/g; s/%25/%/g'
+```
+
+Kalau berhasil, annotation `VPSCommand` akan berisi `exit=0` plus output perintah.
+Kalau gagal, isinya `exit=255` plus pesan SSH — kirimkan ke saya, itu sudah cukup
+untuk diagnosis tanpa perlu membagikan key.
+
+### 6. Setelah selesai: cabut key
+
+```bash
+# di VPS
+sed -i '/gha-ci-deploy/d' ~/.ssh/authorized_keys
+# di mesin Anda
+rm -f ci_deploy ci_deploy.pub
+```
+
+Dan hapus secret di GitHub kalau tidak dipakai lagi.
+
+### ⚠️ Aturan keamanan
+
+- **Jangan pernah** menempelkan isi `ci_deploy` ke chat, issue, atau commit.
+  Kalau sudah terlanjur, anggap key itu bocor dan segera ganti.
+- `gh secret set` membaca dari stdin/file, jadi key tidak muncul di riwayat shell.
+  Hindari `gh secret set VPS_SSH_KEY --body "$(cat ci_deploy)"` karena itu
+  meninggalkan jejak di `~/.bash_history`.
+- Kalau VPS Anda pakai user non-root, buat user deploy khusus dan set `VPS_USER`.

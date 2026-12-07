@@ -64,14 +64,15 @@ jobs:
       - name: Tes SSH dengan key (butuh secret VPS_SSH_KEY)
         if: always()
         env:
-          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
-          PORT: ${{ github.event.inputs.port || '22' }}
+          HOST: ${{ github.event.inputs.host || secrets.VPS_HOST || '94.237.60.138' }}
+          PORT: ${{ github.event.inputs.port || secrets.VPS_PORT || '22' }}
+          VPS_USER: ${{ secrets.VPS_USER || 'root' }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           CMD: ${{ github.event.inputs.command || 'whoami; hostname; uptime' }}
         run: |
           set +e
           if [ -z "$VPS_SSH_KEY" ]; then
-            echo "::warning title=SSHLogin::secret VPS_SSH_KEY belum diset — login dilewati"
+            echo "::warning title=SSHLogin::secret VPS_SSH_KEY belum diset - login dilewati"
             exit 0
           fi
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
@@ -79,7 +80,7 @@ jobs:
           chmod 600 ~/.ssh/id_test
           OUT=$(timeout 40 ssh -i ~/.ssh/id_test -p "$PORT" \
             -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            -o ConnectTimeout=20 -o BatchMode=yes root@"$HOST" "$CMD" 2>&1)
+            -o ConnectTimeout=20 -o BatchMode=yes "${VPS_USER}@${HOST}" "$CMD" 2>&1)
           RC=$?
           echo "$OUT"
           echo "exit_code=$RC"
