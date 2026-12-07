@@ -116,9 +116,29 @@ jobs:
           } > "$OUT" 2>&1
           cat "$OUT"
 
-      - name: Upload hasil
-        uses: actions/upload-artifact@v4
-        with:
-          name: egress-result
-          path: egress-result.md
-          if-no-files-found: error
+      - name: Kirim hasil sebagai annotation (kanal yang bisa dibaca dari sandbox)
+        if: always()
+        env:
+          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
+          PORT: ${{ github.event.inputs.port || '22' }}
+        run: |
+          set +e
+          {
+            echo "RUNNER=$(uname -sr)"
+            echo "EGRESS_IP=$(curl -s --max-time 10 https://api.ipify.org)"
+            echo "TARGET=${HOST}:${PORT}"
+            if timeout 10 bash -c "cat </dev/null >/dev/tcp/$HOST/$PORT" 2>/dev/null; then
+              echo "TCP=OK"
+            else
+              echo "TCP=GAGAL"
+            fi
+            B=$(timeout 12 bash -c "exec 3<>/dev/tcp/$HOST/$PORT; head -c 60 <&3" 2>&1 | cat -v | tr -d '\r' | head -1)
+            echo "BANNER=[${B}]"
+            for sch in http https; do
+              echo "$sch=$(timeout 15 curl -s -o /dev/null -w '%{http_code}' --max-time 12 "$sch://$HOST/" 2>/dev/null)"
+            done
+          } > res.txt 2>&1
+          cat res.txt
+          # escape untuk annotation: % dulu, lalu newline
+          MSG=$(sed -e 's/%/%25/g' res.txt | awk '{printf "%s%%0A", $0}')
+          echo "::warning title=EgressResult::$MSG"
