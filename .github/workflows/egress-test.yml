@@ -16,7 +16,7 @@ on:
         default: "22"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   reach:
@@ -82,17 +82,15 @@ jobs:
           echo "maka terbukti jaringan GitHub Actions BISA menjangkau VPS, sedangkan sandbox"
           echo "agent TIDAK bisa. Perbedaan itu murni egress, bukan key."
 
-      - name: Tulis hasil ke repo (agar bisa dibaca dari sandbox)
+      - name: Tulis hasil ke artifact
         env:
           HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
           PORT: ${{ github.event.inputs.port || '22' }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
-          OUT=/tmp/out.txt
+          OUT=egress-result.md
           {
             echo "# Hasil egress test dari GitHub Actions"
-            echo
             echo "- waktu: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "- runner: $(uname -sr)"
             echo "- ip egress runner: $(curl -s --max-time 10 https://api.ipify.org)"
@@ -109,7 +107,6 @@ jobs:
             timeout 12 bash -c "exec 3<>/dev/tcp/$HOST/$PORT; head -c 80 <&3" 2>&1 | cat -v | tr -d '\r' | head -1
             echo "]"
             echo '```'
-            echo
             echo '## HTTP/HTTPS'
             echo '```'
             for sch in http https; do
@@ -118,10 +115,10 @@ jobs:
             echo '```'
           } > "$OUT" 2>&1
           cat "$OUT"
-          mkdir -p egress-results
-          cp "$OUT" "egress-results/run-${GITHUB_RUN_ID}.md"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add egress-results
-          git commit -m "ci: hasil egress test run ${GITHUB_RUN_ID} [skip ci]" || echo "tidak ada perubahan"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Upload hasil
+        uses: actions/upload-artifact@v4
+        with:
+          name: egress-result
+          path: egress-result.md
+          if-no-files-found: error
