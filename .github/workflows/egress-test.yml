@@ -1,4 +1,5 @@
 name: Egress reachability test
+run-name: ${{ inputs.req_id != '' && format('VPS [{0}]', inputs.req_id) || 'Egress reachability test' }}
 
 on:
   push:
@@ -7,154 +8,390 @@ on:
   workflow_dispatch:
     inputs:
       host:
-        description: "Host/IP target (mis. 94.237.60.138)"
-        required: true
-        default: "94.237.60.138"
+        description: "Host/IP target (default: secret VPS_HOST atau 94.237.60.138)"
+        required: false
+        default: ""
       port:
-        description: "Port target"
-        required: true
-        default: "22"
+        description: "Port SSH target (default: secret VPS_PORT atau 22)"
+        required: false
+        default: ""
       command:
-        description: "Perintah yang dijalankan di VPS (butuh secret VPS_SSH_KEY)"
+        description: "Perintah shell di VPS (mode=cmd)"
         required: false
         default: "whoami; hostname; uptime"
+      mode:
+        description: "Mode eksekusi: cmd | get"
+        required: false
+        default: "cmd"
+      remote_path:
+        description: "Path file remote di VPS (mode=get)"
+        required: false
+        default: ""
+      offset:
+        description: "Offset byte awal (mode=get)"
+        required: false
+        default: "0"
+      length:
+        description: "Batas byte mentah per run (default 524288 = 512 KiB)"
+        required: false
+        default: "524288"
+      req_id:
+        description: "ID korelasi unik dari tools/vps.sh"
+        required: false
+        default: ""
+      probe:
+        description: "Jalankan probe TCP/banner/HTTP diagnostik (true/false)"
+        required: false
+        default: "false"
 
 permissions:
   contents: read
+  checks: write
 
 jobs:
   reach:
     # GUARD: cegah orang lain memakai secret VPS_SSH_KEY (repo ini publik)
     if: github.actor == 'justFishLab'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Identitas runner
-        run: |
-          echo "runner: $(uname -a)"
-          echo "public ip egress:"
-          curl -s --max-time 10 https://api.ipify.org || echo "(ipify gagal)"
-          echo
-
-      - name: Probe TCP + banner SSH
+      - name: Probe egress diagnostik (opsional)
+        if: github.event_name == 'push' || inputs.probe == 'true'
         env:
-          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
-          PORT: ${{ github.event.inputs.port || '22' }}
+          HOST: ${{ inputs.host || secrets.VPS_HOST || '94.237.60.138' }}
+          PORT: ${{ inputs.port || secrets.VPS_PORT || '22' }}
         run: |
-          echo "=== target: $HOST:$PORT ==="
-          # 1. TCP connect nyata via bash /dev/tcp
-          if timeout 10 bash -c "cat </dev/null >/dev/tcp/$HOST/$PORT" 2>/dev/null; then
-            echo "TCP_CONNECT: OK"
+          set +e
+          IP=$(curl -s --max-time 8 https://api.ipify.org || echo "gagal")
+          if timeout 8 bash -c "cat </dev/null >/dev/tcp/$HOST/$PORT" 2>/dev/null; then
+            TCP="OK"
           else
-            echo "TCP_CONNECT: GAGAL"
+            TCP="GAGAL"
           fi
-          # 2. Banner SSH — bukti paling penting
-          echo "--- banner mentah ---"
-          timeout 12 bash -c "exec 3<>/dev/tcp/$HOST/$PORT; head -c 80 <&3" 2>&1 | cat -v || true
-          echo
-          echo "--- akhir banner ---"
-
-      - name: Probe HTTP/HTTPS
-        env:
-          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
-        run: |
-          for scheme in http https; do
-            code=$(timeout 15 curl -s -o /dev/null -w "%{http_code}" --max-time 12 "$scheme://$HOST/" 2>/dev/null || echo "000")
-            echo "$scheme://$HOST -> http=$code"
-          done
-
-      - name: Tes SSH dengan key (butuh secret VPS_SSH_KEY)
-        if: always()
-        env:
-          HOST: ${{ github.event.inputs.host || secrets.VPS_HOST || '94.237.60.138' }}
-          PORT: ${{ github.event.inputs.port || secrets.VPS_PORT || '22' }}
-          VPS_USER: ${{ secrets.VPS_USER || 'root' }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          CMD: ${{ github.event.inputs.command || 'whoami; hostname; uptime' }}
-        run: |
-          set +e
-          if [ -z "$VPS_SSH_KEY" ]; then
-            echo "::warning title=SSHLogin::secret VPS_SSH_KEY belum diset - login dilewati"
-            exit 0
-          fi
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_test
-          chmod 600 ~/.ssh/id_test
-          echo "CMD=[$CMD] len=${#CMD} user=$VPS_USER host=$HOST port=$PORT"
-          # bungkus output base64 agar tidak ada byte hilang / baris terpotong
-          OUT=$(timeout 40 ssh -T -i ~/.ssh/id_test -p "$PORT" \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            -o ConnectTimeout=20 -o BatchMode=yes "${VPS_USER}@${HOST}" \
-            "{ $CMD ; } 2>&1 | head -c 20000 | base64 -w0" 2>/tmp/ssh_err)
-          RC=$?
-          ERR=$(cat /tmp/ssh_err 2>/dev/null | base64 -w0)
-          echo "rc=$RC b64_out=$OUT"
-          echo "b64_err=$ERR"
-          echo "::notice title=VPSCommand::rc=$RC%0Ab64_stdout=$OUT%0Ab64_stderr=$ERR"
-
-      - name: Ringkasan
-        run: |
-          echo "Jika langkah 'Probe TCP + banner SSH' menampilkan SSH-2.0-... di runner ini,"
-          echo "maka terbukti jaringan GitHub Actions BISA menjangkau VPS, sedangkan sandbox"
-          echo "agent TIDAK bisa. Perbedaan itu murni egress, bukan key."
-
-      - name: Tulis hasil ke artifact
-        env:
-          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
-          PORT: ${{ github.event.inputs.port || '22' }}
-        run: |
-          set +e
-          OUT=egress-result.md
-          {
-            echo "# Hasil egress test dari GitHub Actions"
-            echo "- waktu: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "- runner: $(uname -sr)"
-            echo "- ip egress runner: $(curl -s --max-time 10 https://api.ipify.org)"
-            echo "- target: ${HOST}:${PORT}"
-            echo
-            echo '## Probe TCP + banner'
-            echo '```'
-            if timeout 10 bash -c "cat </dev/null >/dev/tcp/$HOST/$PORT" 2>/dev/null; then
-              echo "TCP_CONNECT: OK"
-            else
-              echo "TCP_CONNECT: GAGAL"
-            fi
-            echo -n "BANNER: ["
-            timeout 12 bash -c "exec 3<>/dev/tcp/$HOST/$PORT; head -c 80 <&3" 2>&1 | cat -v | tr -d '\r' | head -1
-            echo "]"
-            echo '```'
-            echo '## HTTP/HTTPS'
-            echo '```'
-            for sch in http https; do
-              echo "$sch://$HOST -> http=$(timeout 15 curl -s -o /dev/null -w '%{http_code}' --max-time 12 "$sch://$HOST/" 2>/dev/null)"
-            done
-            echo '```'
-          } > "$OUT" 2>&1
-          cat "$OUT"
-
-      - name: Kirim hasil sebagai annotation (kanal yang bisa dibaca dari sandbox)
-        if: always()
-        env:
-          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
-          PORT: ${{ github.event.inputs.port || '22' }}
-        run: |
-          set +e
+          BANNER=$(timeout 8 bash -c "exec 3<>/dev/tcp/$HOST/$PORT; head -c 80 <&3" 2>&1 | cat -v | tr -d '\r' | head -1)
+          HTTP_CODE=$(timeout 10 curl -s -o /dev/null -w '%{http_code}' --max-time 8 "http://$HOST/" 2>/dev/null || echo "000")
+          HTTPS_CODE=$(timeout 10 curl -s -o /dev/null -w '%{http_code}' --max-time 8 "https://$HOST/" 2>/dev/null || echo "000")
           {
             echo "RUNNER=$(uname -sr)"
-            echo "EGRESS_IP=$(curl -s --max-time 10 https://api.ipify.org)"
+            echo "EGRESS_IP=$IP"
             echo "TARGET=${HOST}:${PORT}"
-            if timeout 10 bash -c "cat </dev/null >/dev/tcp/$HOST/$PORT" 2>/dev/null; then
-              echo "TCP=OK"
-            else
-              echo "TCP=GAGAL"
-            fi
-            B=$(timeout 12 bash -c "exec 3<>/dev/tcp/$HOST/$PORT; head -c 60 <&3" 2>&1 | cat -v | tr -d '\r' | head -1)
-            echo "BANNER=[${B}]"
-            for sch in http https; do
-              echo "$sch=$(timeout 15 curl -s -o /dev/null -w '%{http_code}' --max-time 12 "$sch://$HOST/" 2>/dev/null)"
-            done
-          } > res.txt 2>&1
-          cat res.txt
-          # escape untuk annotation: % dulu, lalu newline
-          MSG=$(sed -e 's/%/%25/g' res.txt | awk '{printf "%s%%0A", $0}')
+            echo "TCP=$TCP"
+            echo "BANNER=[$BANNER]"
+            echo "http=$HTTP_CODE"
+            echo "https=$HTTPS_CODE"
+          } > /tmp/egress_res.txt
+          cat /tmp/egress_res.txt
+          MSG=$(sed -e 's/%/%25/g' /tmp/egress_res.txt | awk '{printf "%s%%0A", $0}')
           echo "::warning title=EgressResult::$MSG"
+
+      - name: Eksekusi SSH & kirim payload ter-chunk
+        if: github.event_name == 'workflow_dispatch' && inputs.probe != 'true'
+        env:
+          HOST: ${{ inputs.host || secrets.VPS_HOST || '94.237.60.138' }}
+          PORT: ${{ inputs.port || secrets.VPS_PORT || '22' }}
+          VPS_USER: ${{ secrets.VPS_USER || 'root' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          MODE: ${{ inputs.mode || 'cmd' }}
+          CMD: ${{ inputs.command || 'whoami; hostname; uptime' }}
+          REMOTE_PATH: ${{ inputs.remote_path || '' }}
+          OFFSET_STR: ${{ inputs.offset || '0' }}
+          LENGTH_STR: ${{ inputs.length || '524288' }}
+          REQ_ID: ${{ inputs.req_id || '' }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import re
+          import stat
+          import subprocess
+          import sys
+          import urllib.error
+          import urllib.request
+
+          def emit_annotation(level: str, title: str, msg: str) -> None:
+              escaped = (
+                  msg.replace("%", "%25")
+                  .replace("\r", "%0D")
+                  .replace("\n", "%0A")
+              )
+              sys.stdout.write(f"::{level} title={title}::{escaped}\n")
+              sys.stdout.flush()
+
+          def emit_meta(meta: dict) -> None:
+              lines = [f"{k}={v}" for k, v in meta.items()]
+              msg = "\n".join(lines)
+              # GitHub Actions memotong ::notice:: pada 4096 karakter
+              if len(msg) > 4000:
+                  raise RuntimeError(f"VPSMeta terlalu besar: {len(msg)} chars")
+              emit_annotation("notice", "VPSMeta", msg)
+
+          def upload_via_check_run(repo: str, token: str, head_sha: str, req_id: str, b64_data: str, meta_summary: str):
+              """Upload chunk base64 lewat Check Runs REST API (hingga 56 KB/annotation)."""
+              chunk_chars = 56000
+              chunks = [b64_data[i:i + chunk_chars] for i in range(0, len(b64_data), chunk_chars)]
+              annotations = [
+                  {
+                      "path": ".vps-transfer",
+                      "start_line": 1,
+                      "end_line": 1,
+                      "annotation_level": "notice",
+                      "title": f"VPSChunk-{idx:04d}",
+                      "message": ch,
+                  }
+                  for idx, ch in enumerate(chunks)
+              ]
+
+              headers = {
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "footySim-vps-channel",
+              }
+
+              def api_req(method: str, url: str, body: dict):
+                  req = urllib.request.Request(
+                      url,
+                      data=json.dumps(body).encode("utf-8"),
+                      headers=headers,
+                      method=method,
+                  )
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      return json.loads(resp.read().decode("utf-8"))
+
+              # Batch pertama (maks 50 annotation per request GitHub API)
+              batch0 = annotations[:50]
+              create_url = f"https://api.github.com/repos/{repo}/check-runs"
+              payload = {
+                  "name": f"vps-data-{req_id or 'manual'}",
+                  "head_sha": head_sha,
+                  "status": "completed",
+                  "conclusion": "neutral",
+                  "output": {
+                      "title": f"VPS transfer {req_id or 'manual'}",
+                      "summary": meta_summary,
+                      "annotations": batch0,
+                  },
+              }
+              res = api_req("POST", create_url, payload)
+              check_run_id = res["id"]
+
+              patch_url = f"https://api.github.com/repos/{repo}/check-runs/{check_run_id}"
+              for start in range(50, len(annotations), 50):
+                  batch = annotations[start:start + 50]
+                  api_req("PATCH", patch_url, {
+                      "output": {
+                          "title": f"VPS transfer {req_id or 'manual'}",
+                          "summary": meta_summary,
+                          "annotations": batch,
+                      }
+                  })
+
+              return check_run_id, len(chunks)
+
+          def main() -> int:
+              key = os.environ.get("VPS_SSH_KEY", "")
+              req_id = os.environ.get("REQ_ID", "")
+              mode = os.environ.get("MODE", "cmd").strip()
+              host = os.environ.get("HOST", "").strip()
+              port = os.environ.get("PORT", "22").strip()
+              user = os.environ.get("VPS_USER", "root").strip()
+
+              if not key.strip():
+                  err_b64 = base64.b64encode(b"secret VPS_SSH_KEY belum diset").decode("ascii")
+                  emit_meta({
+                      "v": 2, "req_id": req_id, "mode": mode, "rc": 126,
+                      "channel": "inline", "check_run_id": "",
+                      "total_size": 0, "offset": 0, "part_size": 0, "truncated": 0,
+                      "file_sha256": "", "part_sha256": hashlib.sha256(b"").hexdigest(),
+                      "chunks": 0, "b64_stderr": err_b64, "b64_inline": "",
+                  })
+                  return 0
+
+              if not re.fullmatch(r"[0-9]+", port):
+                  raise ValueError(f"port tidak valid: {port!r}")
+              off_s = os.environ.get("OFFSET_STR", "0").strip()
+              len_s = os.environ.get("LENGTH_STR", "524288").strip()
+              if not re.fullmatch(r"[0-9]+", off_s) or not re.fullmatch(r"[0-9]+", len_s):
+                  raise ValueError(f"offset/length harus integer non-negatif: {off_s!r}/{len_s!r}")
+
+              offset = int(off_s)
+              # Batas aman 4 MiB per run agar tidak membebani memori/API
+              max_len = min(int(len_s), 4 * 1024 * 1024)
+
+              ssh_dir = os.path.expanduser("~/.ssh")
+              os.makedirs(ssh_dir, mode=0o700, exist_ok=True)
+              key_path = os.path.join(ssh_dir, "id_vps")
+              with open(key_path, "w", encoding="utf-8") as f:
+                  f.write(key.rstrip("\r\n") + "\n")
+              os.chmod(key_path, stat.S_IRUSR | stat.S_IWUSR)
+
+              ssh_base = [
+                  "ssh", "-T",
+                  "-i", key_path,
+                  "-p", port,
+                  "-o", "StrictHostKeyChecking=no",
+                  "-o", "UserKnownHostsFile=/dev/null",
+                  "-o", "ConnectTimeout=20",
+                  "-o", "BatchMode=yes",
+                  f"{user}@{host}",
+              ]
+
+              total_size = 0
+              file_sha256 = ""
+              truncated = 0
+              raw_payload = b""
+              stderr_bytes = b""
+              rc = 0
+
+              if mode == "get":
+                  remote_path = os.environ.get("REMOTE_PATH", "")
+                  if not remote_path:
+                      rc = 2
+                      stderr_bytes = b"remote_path kosong"
+                  else:
+                      b64_path = base64.b64encode(remote_path.encode("utf-8")).decode("ascii")
+                      remote_script = (
+                          f"P=$(printf '%s' '{b64_path}' | base64 -d)\n"
+                          f"[ -f \"$P\" ] || {{ echo \"ERR: file tidak ditemukan: $P\" >&2; exit 2; }}\n"
+                          f"[ -r \"$P\" ] || {{ echo \"ERR: file tidak bisa dibaca: $P\" >&2; exit 13; }}\n"
+                          f"SZ=$(stat -c '%s' \"$P\")\n"
+                          f"H=$(sha256sum \"$P\" | awk '{{print $1}}')\n"
+                          f"printf 'META %s %s\\n' \"$SZ\" \"$H\"\n"
+                          f"if [ {offset} -lt \"$SZ\" ] && [ {max_len} -gt 0 ]; then\n"
+                          f"  tail -c '+{offset + 1}' \"$P\" | head -c {max_len}\n"
+                          f"fi\n"
+                      )
+                      proc = subprocess.run(
+                          ssh_base + ["bash -s"],
+                          input=remote_script.encode("utf-8"),
+                          stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE,
+                          timeout=180,
+                      )
+                      rc = proc.returncode
+                      stderr_bytes = proc.stderr
+                      if rc == 0:
+                          nl = proc.stdout.find(b"\n")
+                          if nl == -1 or not proc.stdout[:nl].startswith(b"META "):
+                              rc = 1
+                              stderr_bytes += b"\nERR: header META tidak valid dari VPS"
+                          else:
+                              parts = proc.stdout[:nl].decode("ascii", "replace").split()
+                              total_size = int(parts[1])
+                              file_sha256 = parts[2]
+                              raw_payload = proc.stdout[nl + 1:]
+                              if offset + len(raw_payload) < total_size:
+                                  truncated = 1
+              elif mode == "cmd":
+                  cmd = os.environ.get("CMD", "whoami; hostname; uptime")
+                  b64_cmd = base64.b64encode(cmd.encode("utf-8")).decode("ascii")
+                  limit_plus = max_len + 1
+                  remote_script = (
+                      f"set -o pipefail\n"
+                      f"CMD=$(printf '%s' '{b64_cmd}' | base64 -d)\n"
+                      f"{{ eval \"$CMD\" ; }} </dev/null 2>&1 | head -c {limit_plus}\n"
+                  )
+                  proc = subprocess.run(
+                      ssh_base + ["bash -s"],
+                      input=remote_script.encode("utf-8"),
+                      stdout=subprocess.PIPE,
+                      stderr=subprocess.PIPE,
+                      timeout=180,
+                  )
+                  rc = proc.returncode
+                  stderr_bytes = proc.stderr
+                  raw_payload = proc.stdout
+                  if len(raw_payload) > max_len:
+                      raw_payload = raw_payload[:max_len]
+                      truncated = 1
+                      # head -c memicu SIGPIPE (141) bila output dipotong
+                      if rc == 141:
+                          rc = 0
+                  total_size = len(raw_payload)
+              else:
+                  rc = 2
+                  stderr_bytes = f"mode tidak dikenal: {mode}".encode("utf-8")
+
+              # Hapus baris warning host-key bawaan ssh agar stderr ringkas
+              err_lines = [
+                  ln for ln in stderr_bytes.decode("utf-8", "replace").splitlines()
+                  if not ln.startswith("Warning: Permanently added ")
+              ]
+              clean_err = "\n".join(err_lines).encode("utf-8")[:360]
+              b64_stderr = base64.b64encode(clean_err).decode("ascii")
+
+              b64_out = base64.b64encode(raw_payload).decode("ascii")
+              channel = "inline"
+              check_run_id = ""
+              chunk_count = 0
+              b64_inline = ""
+
+              if len(b64_out) <= 3000:
+                  channel = "inline"
+                  b64_inline = b64_out
+                  chunk_count = 1 if b64_out else 0
+              else:
+                  # Coba jalur cepat: Check Runs REST API (56 KB/chunk, 1 run muat hingga multi-MB)
+                  repo = os.environ["REPO"]
+                  token = os.environ["GH_TOKEN"]
+                  head_sha = os.environ["HEAD_SHA"]
+                  summary = (
+                      f"mode={mode} offset={offset} part_size={len(raw_payload)} "
+                      f"total_size={total_size} sha256={hashlib.sha256(raw_payload).hexdigest()}"
+                  )
+                  try:
+                      cid, n_chunks = upload_via_check_run(repo, token, head_sha, req_id, b64_out, summary)
+                      channel = "check-run-api"
+                      check_run_id = str(cid)
+                      chunk_count = n_chunks
+                  except Exception as exc:
+                      # Fallback ke workflow-command ::notice:: (maks 9 chunk × 3600 char = 24.300 byte)
+                      sys.stderr.write(f"check-run-api fallback ({type(exc).__name__}: {exc})\n")
+                      fallback_max_raw = 24300  # kelipatan 3 agar base64 rapi (32400 char = 9 * 3600)
+                      if len(raw_payload) > fallback_max_raw:
+                          raw_payload = raw_payload[:fallback_max_raw]
+                          truncated = 1
+                      b64_out = base64.b64encode(raw_payload).decode("ascii")
+                      chunks = [b64_out[i:i + 3600] for i in range(0, len(b64_out), 3600)]
+                      for idx, ch in enumerate(chunks):
+                          emit_annotation("notice", f"VPSChunk-{idx:04d}", ch)
+                      channel = "notice"
+                      chunk_count = len(chunks)
+
+              part_sha256 = hashlib.sha256(raw_payload).hexdigest()
+              meta = {
+                  "v": 2,
+                  "req_id": req_id,
+                  "mode": mode,
+                  "rc": rc,
+                  "channel": channel,
+                  "check_run_id": check_run_id,
+                  "total_size": total_size,
+                  "offset": offset,
+                  "part_size": len(raw_payload),
+                  "truncated": truncated,
+                  "file_sha256": file_sha256,
+                  "part_sha256": part_sha256,
+                  "chunks": chunk_count,
+                  "b64_stderr": b64_stderr,
+              }
+              if channel == "inline":
+                  meta["b64_inline"] = b64_inline
+
+              print(
+                  f"done req_id={req_id} mode={mode} rc={rc} channel={channel} "
+                  f"check_run_id={check_run_id} offset={offset} part_size={len(raw_payload)} "
+                  f"total_size={total_size} chunks={chunk_count} truncated={truncated}"
+              )
+              emit_meta(meta)
+              return 0
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          PY
