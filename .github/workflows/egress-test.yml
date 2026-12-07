@@ -24,6 +24,8 @@ permissions:
 
 jobs:
   reach:
+    # GUARD: cegah orang lain memakai secret VPS_SSH_KEY (repo ini publik)
+    if: github.actor == 'justFishLab'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -83,7 +85,7 @@ jobs:
           OUT=$(timeout 40 ssh -T -i ~/.ssh/id_test -p "$PORT" \
             -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -o ConnectTimeout=20 -o BatchMode=yes "${VPS_USER}@${HOST}" \
-            "{ $CMD ; } 2>&1 | base64 -w0" 2>/tmp/ssh_err)
+            "{ $CMD ; } 2>&1 | head -c 20000 | base64 -w0" 2>/tmp/ssh_err)
           RC=$?
           ERR=$(cat /tmp/ssh_err 2>/dev/null | base64 -w0)
           echo "rc=$RC b64_out=$OUT"
