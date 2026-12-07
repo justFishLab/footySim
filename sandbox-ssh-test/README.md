@@ -196,3 +196,22 @@ public key tidak akan mengubahnya. Bukan masalah key, bukan masalah sshd,
 bukan masalah firewall VPS Anda. Untuk memverifikasi bahwa key benar-benar
 bekerja, jalankan Blok A–D di atas **dari mesin Anda sendiri**; di sana login
 akan berhasil, dan itu mengonfirmasi diagnosis ini.
+
+---
+
+## UPDATE: jalur keluar TERSEDIA lewat GitHub Actions
+
+Pertanyaan lanjutan: "kalau lewat gh action apakah bisa?" — **bisa, dan sudah dibuktikan.**
+
+Run `47838615705` di repo ini, target `94.237.60.138:22`:
+
+```
+RUNNER    = Linux 7.0.0-1020-azure
+EGRESS_IP = 20.83.54.170
+TCP       = OK
+BANNER    = SSH-2.0-OpenSSH_10.2p1 Ubuntu-2ubuntu3.8
+```
+
+Jadi sshd VPS Anda **hidup dan menjawab** — yang tidak bisa hanyalah sandbox agent.
+Detail arsitektur, cara pasang secret `VPS_SSH_KEY`, dan batasannya ada di
+[`GITHUB-ACTIONS-CHANNEL.md`](./GITHUB-ACTIONS-CHANNEL.md).
