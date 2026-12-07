@@ -174,8 +174,18 @@ def dispatch_and_wait(fields: dict[str, str], req_id: str) -> tuple[int, int, st
 
     deadline_wait = time.monotonic() + POLL_TIMEOUT
     conclusion = ""
+    consecutive_api_errs = 0
     while time.monotonic() < deadline_wait:
-        info = gh_api_json(f"repos/{REPO}/actions/runs/{run_id}")
+        try:
+            info = gh_api_json(f"repos/{REPO}/actions/runs/{run_id}")
+            consecutive_api_errs = 0
+        except RuntimeError as exc:
+            # Eventual consistency: run baru kadang mengembalikan 404 sesaat setelah muncul di run list
+            consecutive_api_errs += 1
+            if consecutive_api_errs >= 6:
+                raise exc
+            time.sleep(2)
+            continue
         status = info.get("status", "")
         if status == "completed":
             conclusion = info.get("conclusion") or ""
@@ -184,7 +194,12 @@ def dispatch_and_wait(fields: dict[str, str], req_id: str) -> tuple[int, int, st
     else:
         raise RuntimeError(f"timeout menunggu run {run_id} (> {POLL_TIMEOUT}s)")
 
-    jobs = gh_api_json(f"repos/{REPO}/actions/runs/{run_id}/jobs").get("jobs", [])
+    jobs = []
+    for _ in range(5):
+        jobs = gh_api_json(f"repos/{REPO}/actions/runs/{run_id}/jobs").get("jobs", [])
+        if jobs:
+            break
+        time.sleep(1.5)
     if not jobs:
         raise RuntimeError(f"tidak ada job pada run {run_id}")
     job = jobs[0]
@@ -208,9 +223,19 @@ def parse_kv_message(msg: str) -> dict[str, str]:
 
 
 def fetch_result(run_id: int, job_id: int, expect_req_id: str) -> tuple[dict, bytes, bytes]:
-    anns = list_all_annotations(job_id)
+    # Eventual consistency: annotation ::notice:: kadang baru terindeks 1–4 detik setelah job completed
+    anns: list[dict] = []
+    meta_ann = None
+    legacy = None
+    for attempt in range(7):
+        anns = list_all_annotations(job_id)
+        meta_ann = next((a for a in anns if a.get("title") == "VPSMeta"), None)
+        legacy = next((a for a in anns if a.get("title") == "VPSCommand"), None)
+        if meta_ann is not None or legacy is not None:
+            break
+        if attempt < 6:
+            time.sleep(2)
 
-    meta_ann = next((a for a in anns if a.get("title") == "VPSMeta"), None)
     if meta_ann is not None:
         meta = parse_kv_message(meta_ann["message"])
         got_id = meta.get("req_id", "")
@@ -230,10 +255,16 @@ def fetch_result(run_id: int, job_id: int, expect_req_id: str) -> tuple[dict, by
             cid = meta.get("check_run_id", "")
             if not cid:
                 raise RuntimeError("channel=check-run-api tetapi check_run_id kosong")
-            chunk_anns = [
-                a for a in list_all_annotations(cid)
-                if (a.get("title") or "").startswith("VPSChunk-")
-            ]
+            chunk_anns: list[dict] = []
+            for attempt in range(5):
+                chunk_anns = [
+                    a for a in list_all_annotations(cid)
+                    if (a.get("title") or "").startswith("VPSChunk-")
+                ]
+                if len(chunk_anns) == expected_chunks:
+                    break
+                if attempt < 4:
+                    time.sleep(1.5)
             chunk_anns.sort(key=lambda a: int(a["title"].split("-", 1)[1]))
             if len(chunk_anns) != expected_chunks:
                 raise RuntimeError(
@@ -270,7 +301,6 @@ def fetch_result(run_id: int, job_id: int, expect_req_id: str) -> tuple[dict, by
         return meta, payload, stderr_b
 
     # Kompatibilitas mundur: workflow lama (VPSCommand, terpotong 4096 char)
-    legacy = next((a for a in anns if a.get("title") == "VPSCommand"), None)
     if legacy is not None:
         log("! PERINGATAN: ref target memakai format VPSCommand lama (batas 4096 char tanpa chunking).")
         kv = parse_kv_message(legacy["message"])

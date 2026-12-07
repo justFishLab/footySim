@@ -57,7 +57,10 @@ curl -s -o /dev/null -w "%{http_code}\n" https://www.google.com/            # ->
 - git: **HTTPS saja** (remote repo ini sudah HTTPS; `gh auth status` = login via `GH_TOKEN`).
 - Push/PR/issue/release ke GitHub: **bisa**.
 - SSH **langsung** dari sandbox ke VPS / server apa pun: **tidak bisa**, sekarang maupun setelah memasang public key.
-- Jalur pengganti **aktif & terverifikasi di repo ini**: `./tools/vps.sh '<cmd>'` lewat GitHub Actions (`.github/workflows/egress-test.yml` @ `main`, guard `github.actor == 'justFishLab'`, hasil balik via check-run annotation `VPSCommand`; batas output ~20 KB teks / ~11 KB bineri).
+- Jalur pengganti **aktif & terverifikasi di repo ini**: `./tools/vps.sh` lewat GitHub Actions (`.github/workflows/egress-test.yml`, guard `github.actor == 'justFishLab'`).
+  - Workflow command `::notice::` dipotong GitHub pada **4.096 karakter** (~3 KB raw single-base64; format lama double-base64 hanya ~2,24 KB).
+  - Versi v2 memakai **Check Runs REST API (`checks: write`, 56 KB base64/chunk, 1× base64)** + **multi-run offset chunking** + verifikasi **SHA-256** (default `512 KiB/run`, maks `4 MiB/run` untuk `cmd`/`--get`; `--put` `36 KB/run` idempoten via `truncate -s`). Fallback otomatis ke 9 `::notice::` (`24,3 KB/run`) bila `checks: write` ditolak.
+  - Latensi normal ~13–17 dtk/run (probe diagnostik hanya jalan saat `--probe` / push).
 - Jangan menaruh private key di sandbox. Tidak berguna dan memperbesar permukaan risiko.
 
 ## 4. Gaya output yang disukai pengguna
