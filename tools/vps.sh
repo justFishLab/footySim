@@ -76,7 +76,12 @@ OUT_RAW=$(printf '%s\n' "$MSG" | sed -n 's/^b64_stdout=//p' | head -1)
 ERR_RAW=$(printf '%s\n' "$MSG" | sed -n 's/^b64_stderr=//p' | head -1)
 
 if [ -n "$OUT_RAW" ]; then
-  printf '%s' "$OUT_RAW" | base64 -d 2>/dev/null
+  if [ "${1:-}" = "--get" ]; then
+    # --get: remote sudah mengirim base64, jadi decode dua lapis
+    printf '%s' "$OUT_RAW" | base64 -d 2>/dev/null | base64 -d 2>/dev/null
+  else
+    printf '%s' "$OUT_RAW" | base64 -d 2>/dev/null
+  fi
 fi
 if [ -n "$ERR_RAW" ]; then
   printf '%s' "$ERR_RAW" | base64 -d 2>/dev/null | sed 's/^/! /' >&2
