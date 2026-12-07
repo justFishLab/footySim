@@ -1,6 +1,9 @@
 name: Egress reachability test
 
 on:
+  push:
+    paths:
+      - '.github/workflows/egress-test.yml'
   workflow_dispatch:
     inputs:
       host:
@@ -29,8 +32,8 @@ jobs:
 
       - name: Probe TCP + banner SSH
         env:
-          HOST: ${{ github.event.inputs.host }}
-          PORT: ${{ github.event.inputs.port }}
+          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
+          PORT: ${{ github.event.inputs.port || '22' }}
         run: |
           echo "=== target: $HOST:$PORT ==="
           # 1. TCP connect nyata via bash /dev/tcp
@@ -47,7 +50,7 @@ jobs:
 
       - name: Probe HTTP/HTTPS
         env:
-          HOST: ${{ github.event.inputs.host }}
+          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
         run: |
           for scheme in http https; do
             code=$(timeout 15 curl -s -o /dev/null -w "%{http_code}" --max-time 12 "$scheme://$HOST/" 2>/dev/null || echo "000")
@@ -56,8 +59,8 @@ jobs:
 
       - name: Tes SSH dengan key (opsional, butuh secret VPS_SSH_KEY)
         env:
-          HOST: ${{ github.event.inputs.host }}
-          PORT: ${{ github.event.inputs.port }}
+          HOST: ${{ github.event.inputs.host || '94.237.60.138' }}
+          PORT: ${{ github.event.inputs.port || '22' }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
         run: |
           if [ -z "$VPS_SSH_KEY" ]; then
