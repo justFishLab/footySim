@@ -2,7 +2,20 @@
 
 ## Jawaban singkat
 
-**Ya, lewat GitHub Actions bisa.** Sudah dibuktikan pada 2026-12-07 di repo ini.
+**Ya, lewat GitHub Actions bisa — dan sudah TERBUKTI END-TO-END.**
+
+Perintah `echo START; whoami; hostname; echo END` dijalankan di VPS lewat runner
+GitHub, hasilnya dibaca balik dari sandbox:
+
+```
+START
+root
+ubuntu-4cpu-8gb-uk-lon1
+END
+```
+
+Sandbox agent tidak punya akses SSH apa pun, tetapi bisa menjalankan perintah
+sebagai **root** di VPS dan membaca outputnya. Bukti awal 2026-12-07.
 
 Sandbox agent tidak bisa SSH keluar, tetapi runner GitHub Actions bisa. Runner
 tersebut milik GitHub, jaringannya bebas. Agent memicu workflow lewat
